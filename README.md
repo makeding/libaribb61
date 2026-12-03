@@ -29,6 +29,11 @@ remain in the implementation, including bundled crypto code.
 
 ### Static builds
 
+Linux builds may select `-DARIBB61_AFALG_AES=ON` to use the kernel
+AES implementation instead of the bundled AES routine. The filter encrypts
+packet-specific CTR counter blocks in batches with kernel `ecb(aes)`, then
+applies the resulting keystream to each packet in its original position.
+
 Use `-DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF` for embedding the library.
 The default remains shared. Static consumers also link the platform PC/SC,
 thread and C++ runtime libraries (plus Winsock on Windows). Camellia uses

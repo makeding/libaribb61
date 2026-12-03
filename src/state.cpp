@@ -7,6 +7,9 @@
 
 #include "crypto/aes.h"
 #include "crypto/camellia.h"
+#ifdef ARIBB61_AFALG_AES
+#include "crypto/kernel_aes_ctr.h"
+#endif
 
 namespace {
 
@@ -101,6 +104,8 @@ bool AcasState::on_ecm(uint32_t stream_id, const std::vector<uint8_t>& ecm,
 
     state.odd_key = result.odd_key;
     state.even_key = result.even_key;
+    state.odd_cipher.reset();
+    state.even_cipher.reset();
     last_ecm = ecm;
     has_key = true;
     if (!last_failure.empty()) std::cerr << "ACAS ECM processing recovered" << std::endl;
@@ -166,7 +171,8 @@ bool AcasState::decrypt_payload(uint32_t ecm_stream_id, ScramblingAlgorithm algo
                                 uint8_t *payload,
                                 size_t payload_size,
                                 size_t decrypt_size,
-                                const std::array<uint8_t, 16> *initial_counter)
+                                const std::array<uint8_t, 16> *initial_counter,
+                                AesBatch *batch, uint8_t *control)
 {
     const auto it = keys.find(ecm_stream_id);
     if (payload_size < decrypt_size || decrypt_size <= 8 ||
@@ -194,10 +200,23 @@ bool AcasState::decrypt_payload(uint32_t ecm_stream_id, ScramblingAlgorithm algo
 
     switch (algorithm) {
     case ScramblingAlgorithm::Aes128Ctr: {
+#ifdef ARIBB61_AFALG_AES
+        auto &cipher = scramble_flag == kScrambleEven ? it->second.even_cipher : it->second.odd_cipher;
+        if (!cipher) cipher = std::make_shared<KernelAesCtr>(*key);
+        if (batch) {
+            batch->add(cipher, iv, payload + 8, decrypt_size - 8, control);
+            return true;
+        }
+        ARIB_STD_B61_STATISTICS counters{};
+        AesBatch single(counters);
+        single.add(cipher, iv, payload + 8, decrypt_size - 8, control);
+        return single.flush();
+#else
         AES_ctx ctx;
         AES_init_ctx_iv(&ctx, key->data(), iv.data());
         AES_CTR_xcrypt_buffer(&ctx, payload + 8, decrypt_size - 8);
         return true;
+#endif
     }
     case ScramblingAlgorithm::Camellia128Ctr:
         return camellia128_ctr_xcrypt(key->data(), iv.data(), payload + 8, decrypt_size - 8);

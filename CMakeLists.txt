@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(libaribb61 VERSION 0.1.0 LANGUAGES C CXX)
 option(BUILD_SHARED_LIBS "Build shared libraries" ON)
+option(ARIBB61_AFALG_AES "Use Linux AF_ALG for AES-CTR" OFF)
 include(GNUInstallDirs)
 include(CTest)
 find_package(Threads REQUIRED)
@@ -21,6 +22,9 @@ add_library(aribb61 src/passthrough.cpp src/state.cpp src/card.cpp
   src/crypto/aes.cpp src/crypto/camellia.cpp src/proxy/client.cpp)
 target_compile_features(aribb61 PRIVATE cxx_std_20)
 target_compile_definitions(aribb61 PRIVATE ASIO_STANDALONE)
+if(ARIBB61_AFALG_AES)
+  target_compile_definitions(aribb61 PRIVATE ARIBB61_AFALG_AES)
+endif()
 target_include_directories(aribb61 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}" "${ASIO_INCLUDE_DIR}")

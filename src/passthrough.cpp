@@ -17,6 +17,9 @@
  * the original TLV stream back out instead of using dantto4k's MPEG-2 TS remux.
  */
 #include "aribb61/arib_std_b61.h"
+#ifdef ARIBB61_AFALG_AES
+#include "crypto/kernel_aes_ctr.h"
+#endif
 #include <memory>
 #include <limits>
 
@@ -394,6 +397,17 @@ private:
         warning_flags = 0;
         const auto before = stats.undecrypted_packet_count;
         size_t consumed = 0;
+        size_t emit_start = 0;
+#ifdef ARIBB61_AFALG_AES
+        AesBatch batch(stats);
+#endif
+        auto emit = [&] {
+#ifdef ARIBB61_AFALG_AES
+            batch.flush();
+#endif
+            return consumed == emit_start ||
+                   output(opaque, buffer.data() + emit_start, consumed - emit_start) >= 0;
+        };
         while (consumed < buffer.size()) {
             const size_t remaining = buffer.size() - consumed;
             const auto begin = buffer.begin() + consumed;
@@ -401,9 +415,6 @@ private:
             if (data[0] != kTlvSync) {
                 auto it = std::find(begin + 1, buffer.end(), kTlvSync);
                 size_t raw_size = it == buffer.end() ? remaining : static_cast<size_t>(it - begin);
-                if (output(opaque, data, raw_size) < 0) {
-                    return -1;
-                }
                 consumed += raw_size;
                 continue;
             }
@@ -413,18 +424,12 @@ private:
             }
             const uint8_t packet_type = data[1];
             if (!is_valid_tlv_packet_type(packet_type)) {
-                if (output(opaque, data, 1) < 0) {
-                    return -1;
-                }
                 ++consumed;
                 continue;
             }
 
             const size_t packet_size = 4 + be16(data + 2);
             if (packet_size > kMaxTlvPacketSize) {
-                if (output(opaque, data, 1) < 0) {
-                    return -1;
-                }
                 ++consumed;
                 continue;
             }
@@ -432,19 +437,27 @@ private:
                 break;
             }
             if (strip_null_packets && is_tlv_null_packet(packet_type)) {
+                if (!emit()) return -1;
                 consumed += packet_size;
+                emit_start = consumed;
                 continue;
             }
 
-            std::vector<uint8_t> packet(begin, begin + packet_size);
+            size_t kept = packet_size;
             ++stats.total_packet_count;
-            process_tlv(packet);
-            if (output(opaque, packet.data(), packet.size()) < 0) {
-                return -1;
+            process_tlv(buffer.data() + consumed, kept
+#ifdef ARIBB61_AFALG_AES
+                        , &batch
+#endif
+            );
+            if (!kept) {
+                if (!emit()) return -1;
+                emit_start = consumed + packet_size;
             }
             consumed += packet_size;
         }
 
+        if (!emit()) return -1;
         buffer.erase(buffer.begin(), buffer.begin() + consumed);
 
         if (flush && !buffer.empty()) {
@@ -456,14 +469,13 @@ private:
         return warning_flags | (stats.undecrypted_packet_count != before ? ARIB_STD_B61_WARN_UNDECRYPTED : 0);
     }
 
-    void process_tlv(std::vector<uint8_t>& packet)
+    void process_tlv(uint8_t* packet, size_t& packet_size, AesBatch* batch = nullptr)
     {
-        const size_t packet_size = packet.size();
         if (packet_size < 7 || packet[1] != kTlvPacketTypeCompressedIp) {
             return;
         }
 
-        uint8_t *tlv_data = packet.data() + 4;
+        uint8_t *tlv_data = packet + 4;
         size_t tlv_size = packet_size - 4;
         if (tlv_size < 3) {
             return;
@@ -496,7 +508,7 @@ private:
                 ++stats.undecrypted_packet_count;
             if (info.has_message_authentication) {
                 warning_flags |= ARIB_STD_B61_WARN_UNVERIFIED;
-                packet.clear();
+                packet_size = 0;
             }
             return;
         }
@@ -512,7 +524,7 @@ private:
              routes.authentication_required(media_stream))) {
             warning_flags |= ARIB_STD_B61_WARN_UNVERIFIED;
             if (encrypted) ++stats.undecrypted_packet_count;
-            packet.clear();
+            packet_size = 0;
             return;
         }
         if (encrypted) {
@@ -537,10 +549,12 @@ private:
             if (info.payload_type != 0 || !algorithm || !ecm_stream ||
                 !acas.decrypt_payload(*ecm_stream, *algorithm, info.scramble_flag, info.packet_id, info.sequence,
                                       payload, info.payload_size, info.decrypt_size,
-                                      info.has_initial_counter ? &info.initial_counter : nullptr)) {
+                                      info.has_initial_counter ? &info.initial_counter : nullptr,
+                                      batch, info.scramble_control)) {
                 ++stats.undecrypted_packet_count;
                 return;
             }
+            if (batch && *algorithm == ScramblingAlgorithm::Aes128Ctr) return;
             ++stats.decrypted_packet_count;
             if (info.scramble_control) {
                 *info.scramble_control &= static_cast<uint8_t>(~0x18);

@@ -41,7 +41,8 @@ public:
                          uint8_t *payload,
                          size_t payload_size,
                          size_t decrypt_size,
-                         const std::array<uint8_t, 16> *initial_counter);
+                         const std::array<uint8_t, 16> *initial_counter,
+                         class AesBatch *batch = nullptr, uint8_t *control = nullptr);
 
 private:
     static void log_ecm(const char *state,
@@ -58,6 +59,7 @@ private:
         std::vector<uint8_t> failed_ecm;
         Clock::time_point retry_after{};
         std::array<uint8_t, 16> odd_key{}, even_key{};
+        std::shared_ptr<class KernelAesCtr> odd_cipher, even_cipher;
         bool has_key = false;
         std::string last_failure;
     };

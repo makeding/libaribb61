@@ -2,241 +2,94 @@
 #include "client.h"
 
 CasProxyClient::CasProxyClient(const std::string& host, uint16_t port)
-    : host(host), port(port), resolver(io_context), socket(io_context), connectionTimer(io_context), workGuard(asio::make_work_guard(io_context)) {
-    thread = std::thread([this]() { io_context.run(); });
-}
+    : host(host), port(port), resolver(io_context), socket(io_context) {}
 
-CasProxyClient::~CasProxyClient() {
-    close();
+void CasProxyClient::run(asio::awaitable<void> operation, int timeoutMs, const char* timeoutError) {
+    io_context.restart();
+    asio::steady_timer timer(io_context, std::chrono::milliseconds(timeoutMs));
+    asio::cancellation_signal cancel;
+    bool timedOut = false;
+    std::exception_ptr failure;
 
-    if (thread.joinable()) {
-        thread.join();
-    }
-}
-
-void CasProxyClient::connect() {
-    std::lock_guard<std::mutex> lock(connectionMutex);
-    if (connecting) {
-        return;
-    }
-
-    connecting = true;
-    connectionTimer.expires_after(std::chrono::milliseconds(kConnectionTimeoutMs));
-    connectionTimer.async_wait([this](const std::error_code& error) {
-        if (!error && !connected) {
-            onFail();
+    timer.async_wait([&](const std::error_code& ec) {
+        if (!ec) {
+            timedOut = true;
+            cancel.emit(asio::cancellation_type::terminal);
+            resolver.cancel();
+            asio::error_code ignored;
+            socket.close(ignored);
         }
     });
+    asio::co_spawn(io_context, std::move(operation),
+        asio::bind_cancellation_slot(cancel.slot(), [&](std::exception_ptr error) {
+            failure = error;
+            timer.cancel();
+        }));
+    io_context.run();
 
-    resolver.async_resolve(host, std::to_string(port),
-        [this](std::error_code ec, asio::ip::tcp::resolver::results_type results) {
-            if (!ec) {
-                asio::async_connect(socket, results,
-                    [this](std::error_code ec, const asio::ip::tcp::endpoint&) {
-                        connectionTimer.cancel();
-                        if (!ec) {
-                            onOpen();
-                            doRead();
-                        }
-                        else {
-                            onFail();
-                        }
-                    });
-            }
-            else {
-                connectionTimer.cancel();
-                onFail();
-            }
+    if (timedOut) {
+        throw std::runtime_error(timeoutError);
+    }
+    if (failure) {
+        asio::error_code ignored;
+        socket.close(ignored);
+        std::rethrow_exception(failure);
+    }
+}
+
+asio::awaitable<void> CasProxyClient::connect() {
+    auto endpoints = co_await resolver.async_resolve(host, std::to_string(port), asio::use_awaitable);
+    co_await asio::async_connect(socket, endpoints, asio::use_awaitable);
+}
+
+asio::awaitable<void> CasProxyClient::exchange(const std::vector<uint8_t>& packet, uint32_t id,
+                                             std::shared_ptr<casproxy::ResponseBase>& response) {
+    co_await asio::async_write(socket, asio::buffer(packet), asio::use_awaitable);
+    while (!response) {
+        uint32_t length;
+        co_await asio::async_read(socket, asio::buffer(&length, sizeof(length)), asio::use_awaitable);
+        length = casproxy::swapEndian32(length);
+        if (length > 100 * 1024) {
+            throw std::runtime_error("CasProxyServer response exceeds maximum packet size");
         }
-    );
-}
 
-void CasProxyClient::close() {
-    for (auto& promise : mapResponsePromise) {
-        promise.second.set_value(nullptr);
-    }
-    mapResponsePromise.clear();
+        std::vector<uint8_t> data(length);
+        co_await asio::async_read(socket, asio::buffer(data), asio::use_awaitable);
 
-    std::deque<std::vector<uint8_t>> empty;
-    sendQueue.swap(empty);
-
-    if (socket.is_open()) {
-        asio::error_code ec;
-        socket.cancel(ec);
-        socket.close(ec);
-    }
-
-    connectionTimer.cancel();
-
-    workGuard.reset();
-    io_context.stop();
-
-    std::lock_guard<std::mutex> lock(connectionMutex);
-    connected = false;
-    connecting = false;
-}
-
-void CasProxyClient::doRead() {
-    asio::async_read(socket, asio::buffer(&packetLength, 4),
-        [this](std::error_code ec, std::size_t) {
-            if (!ec) {
-                packetLength = casproxy::swapEndian32(packetLength);
-                if (packetLength > 100 * 1024) {
-                    return;
-                }
-
-                readPacketData();
-            }
-            else if (ec != asio::error::eof) {
-                close();
-            }
+        casproxy::StreamReader reader(data);
+        uint32_t receivedId, resultCode, opcode;
+        if (!reader.read(receivedId) || !reader.read(resultCode) || !reader.read(opcode) ||
+            casproxy::swapEndian32(receivedId) != id) {
+            continue;
         }
-    );
-}
-
-void CasProxyClient::readPacketData() {
-    packetData.resize(packetLength);
-    asio::async_read(socket, asio::buffer(packetData),
-        [this](std::error_code ec, std::size_t) {
-            if (!ec) {
-                handleResponse();
-                doRead();
-            }
-            else if (ec != asio::error::eof) {
-                close();
-            }
+        auto result = casproxy::ResponseFactory::create(
+            static_cast<casproxy::Opcode>(casproxy::swapEndian32(opcode)));
+        if (result && result->unpack(id, casproxy::swapEndian32(resultCode), reader)) {
+            response = std::move(result);
         }
-    );
-}
-
-void CasProxyClient::handleResponse() {
-    casproxy::StreamReader reader(packetData);
-
-    uint32_t packetId, resultCode, opcodeValue;
-    if (!reader.read(packetId) || !reader.read(resultCode) || !reader.read(opcodeValue)) {
-        return;
     }
-
-    packetId = casproxy::swapEndian32(packetId);
-    resultCode = casproxy::swapEndian32(resultCode);
-    opcodeValue = casproxy::swapEndian32(opcodeValue);
-    casproxy::Opcode opcode = static_cast<casproxy::Opcode>(opcodeValue);
-
-    auto res = casproxy::ResponseFactory::create(opcode);
-    if (!res) {
-        return;
-    }
-
-    if (!res->unpack(packetId, resultCode, reader)) {
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(responsePromiseMutex);
-    auto it = mapResponsePromise.find(packetId);
-    if (it != mapResponsePromise.end()) {
-        it->second.set_value(std::move(res));
-    }
-}
-
-void CasProxyClient::onOpen() {
-    std::lock_guard<std::mutex> lock(connectionMutex);
-    connected = true;
-    connecting = false;
-
-    if (connectionPromise) {
-        connectionPromise->set_value(true);
-        connectionPromise = std::nullopt;
-    }
-}
-
-void CasProxyClient::onFail() {
-    close();
-
-    std::lock_guard<std::mutex> lock(connectionMutex);
-    connected = false;
-    connecting = false;
-
-
-    if (connectionPromise) {
-        connectionPromise->set_value(false);
-        connectionPromise = std::nullopt;
-    }
-}
-
-void CasProxyClient::onClose() {
-    connected = false;
 }
 
 std::shared_ptr<casproxy::ResponseBase> CasProxyClient::sendRequest(casproxy::RequestBase& req) {
-    if (connected == false) {
-        connectionPromise = std::promise<bool>();
-        connect();
-
-        auto future = connectionPromise->get_future();
-        if (!future.get()) {
-            throw std::runtime_error("Failed to connect to CasProxyServer");
-        }
+    // A request drives its own I/O to completion; closing the socket on failure
+    // cannot leave subsequent requests waiting for a worker that has exited.
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!socket.is_open()) {
+        run(connect(), kConnectionTimeoutMs, "Timeout while connecting to CasProxyServer");
     }
 
-    std::lock_guard<std::mutex> lock(mutex);
     casproxy::StreamWriter writer;
-    req.packetId = packetId.fetch_add(1, std::memory_order_relaxed);
+    req.packetId = packetId++;
     req.pack(writer);
 
-    uint32_t packetLength = static_cast<uint32_t>(writer.buffer.size());
-    std::vector<uint8_t> packet(packetLength + 4);
-    packetLength = casproxy::swapEndian32(packetLength);
-    memcpy(packet.data(), &packetLength, 4);
-    memcpy(packet.data() + 4, writer.buffer.data(), writer.buffer.size());
+    const uint32_t length = casproxy::swapEndian32(static_cast<uint32_t>(writer.buffer.size()));
+    std::vector<uint8_t> packet(sizeof(length) + writer.buffer.size());
+    memcpy(packet.data(), &length, sizeof(length));
+    memcpy(packet.data() + sizeof(length), writer.buffer.data(), writer.buffer.size());
 
-    std::promise<std::shared_ptr<casproxy::ResponseBase>> promise;
-    auto future = promise.get_future();
-
-    {
-        std::lock_guard<std::mutex> lock(responsePromiseMutex);
-        mapResponsePromise.emplace(req.packetId, std::move(promise));
-    }
-
-    sendQueue.push_back(packet);
-    if (sendQueue.size() < 2) {
-        doWrite();
-    }
-
-    if (future.wait_for(std::chrono::milliseconds(kRequestTimeoutMs)) == std::future_status::timeout) {
-        std::lock_guard<std::mutex> lock(responsePromiseMutex);
-        mapResponsePromise.erase(req.packetId);
-        throw std::runtime_error("Timeout while requesting CasProxyServer");
-    }
-
-    auto res = future.get();
-    {
-        std::lock_guard<std::mutex> lock(responsePromiseMutex);
-        mapResponsePromise.erase(req.packetId);
-    }
-
-    if (!res) {
-        return nullptr;
-    }
-
-    return res;
-}
-
-void CasProxyClient::doWrite() {
-    if (sendQueue.empty()) {
-        return;
-    }
-
-    asio::async_write(socket, asio::buffer(sendQueue.front()),
-        [this](std::error_code ec, std::size_t) {
-            if (ec) {
-                close();
-            }
-            else {
-                sendQueue.pop_front();
-                doWrite();
-            }
-        }
-    );
+    std::shared_ptr<casproxy::ResponseBase> response;
+    run(exchange(packet, req.packetId, response), kRequestTimeoutMs, "Timeout while requesting CasProxyServer");
+    return response;
 }
 
 LONG CasProxyClient::scardEstablishContext(DWORD dwScope, LPCVOID pvReserved1, LPCVOID pvReserved2, LPSCARDCONTEXT phContext) {

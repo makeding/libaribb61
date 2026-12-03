@@ -1,8 +1,7 @@
 #pragma once
-#include <thread>
 #include <optional>
 #include <memory>
-#include <map>
+#include <mutex>
 #include <asio.hpp>
 #include "config.h"
 #if defined(HAVE_PCSC_WINSCARD_H) || defined(__APPLE__)
@@ -12,14 +11,10 @@
 #include <winscard.h>
 #endif
 #include "protocol.h"
-#include <deque>
 
 class CasProxyClient {
 public:
     CasProxyClient(const std::string& host, uint16_t port);
-    ~CasProxyClient();
-    void connect();
-    void close();
     LONG scardEstablishContext(DWORD dwScope, LPCVOID pvReserved1, LPCVOID pvReserved2, LPSCARDCONTEXT phContext);
     LONG scardReleaseContext(SCARDCONTEXT hContext);
     LONG scardListReaders(SCARDCONTEXT hContext, LPCSTR mszGroups, LPSTR mszReaders, LPDWORD pcchReaders);
@@ -36,34 +31,17 @@ private:
     static constexpr int kConnectionTimeoutMs = 5000;
     static constexpr int kRequestTimeoutMs = 5000;
 
-    void doWrite();
-    void doRead();
-    void readPacketData();
-    void handleResponse();
-    void onOpen();
-    void onFail();
-    void onClose();
+    asio::awaitable<void> connect();
+    asio::awaitable<void> exchange(const std::vector<uint8_t>& packet, uint32_t id,
+                                   std::shared_ptr<casproxy::ResponseBase>& response);
+    void run(asio::awaitable<void> operation, int timeoutMs, const char* timeoutError);
     std::shared_ptr<casproxy::ResponseBase> sendRequest(casproxy::RequestBase& res);
 
-    uint32_t packetLength;
-    std::vector<uint8_t> packetData;
-    std::string serverUrl;
     asio::io_context io_context;
     std::mutex mutex;
-    std::mutex responsePromiseMutex;
-    std::mutex connectionMutex;
-    std::thread thread;
-    std::map<uint32_t, std::promise<std::shared_ptr<casproxy::ResponseBase>>> mapResponsePromise;
-    std::optional<std::promise<bool>> connectionPromise;
-    std::atomic<bool> connected{false};
-    bool connecting{false};
-    std::atomic<uint32_t> packetId;
+    uint32_t packetId = 0;
     std::string host;
     uint16_t port;
     asio::ip::tcp::resolver resolver;
     asio::ip::tcp::socket socket;
-    asio::steady_timer connectionTimer;
-    asio::executor_work_guard<asio::io_context::executor_type> workGuard;
-    std::deque<std::vector<uint8_t>> sendQueue;
-
 };
