@@ -14,6 +14,11 @@ cmake --install build --prefix "$PWD/build/install"
 ```
 
 On macOS uses the system PCSC framework; Linux uses libpcsclite.
+The installed `b61dec` filter reads MMT/TLV from stdin and writes the
+processed stream to stdout using the same library and card configuration.
+Use `b61dec --cas-proxy HOST:PORT < input.tlv > output.tlv` for a CAS
+proxy; omit the option for local PC/SC. The filter also accepts `--emm`,
+`--strip` and `--verbose`, all off by default.
 `pkg-config libaribb61` supplies flags to consumers. No tuner or remuxer included.
 
 Source provenance: extracted from ../recdvb/acas, whose passthrough source records
