@@ -402,13 +402,7 @@ private:
         const auto before = stats.undecrypted_packet_count;
         size_t consumed = 0;
         size_t emit_start = 0;
-        auto emit = [&] {
-#ifdef ARIBB61_AFALG_AES
-            batch.flush();
-#endif
-            if (consumed - emit_start > UINT32_MAX - output.size()) throw std::bad_alloc();
-            output.insert(output.end(), buffer.begin() + emit_start, buffer.begin() + consumed);
-        };
+        std::vector<std::pair<size_t, size_t>> kept_ranges;
         while (consumed < buffer.size()) {
             const size_t remaining = buffer.size() - consumed;
             const auto begin = buffer.begin() + consumed;
@@ -438,7 +432,7 @@ private:
                 break;
             }
             if (strip_null_packets && is_tlv_null_packet(packet_type)) {
-                emit();
+                if (consumed > emit_start) kept_ranges.emplace_back(emit_start, consumed);
                 consumed += packet_size;
                 emit_start = consumed;
                 continue;
@@ -452,22 +446,26 @@ private:
 #endif
             );
             if (!kept) {
-                emit();
+                if (consumed > emit_start) kept_ranges.emplace_back(emit_start, consumed);
                 emit_start = consumed + packet_size;
             }
             consumed += packet_size;
         }
 
         if (flush) consumed = buffer.size();
-        if (emit_start == 0 && output.empty() && consumed && consumed <= UINT32_MAX) {
 #ifdef ARIBB61_AFALG_AES
-            batch.flush();
+        batch.flush();
 #endif
+        if (emit_start == 0 && output.empty() && consumed && consumed <= UINT32_MAX) {
             output.assign(buffer.begin() + consumed, buffer.end());
             buffer.resize(consumed);
             output.swap(buffer);
         } else {
-            emit();
+            if (consumed > emit_start) kept_ranges.emplace_back(emit_start, consumed);
+            for (const auto& range : kept_ranges) {
+                if (range.second - range.first > UINT32_MAX - output.size()) throw std::bad_alloc();
+                output.insert(output.end(), buffer.begin() + range.first, buffer.begin() + range.second);
+            }
             buffer.erase(buffer.begin(), buffer.begin() + consumed);
         }
         return warning_flags | (stats.undecrypted_packet_count != before ? ARIB_STD_B61_WARN_UNDECRYPTED : 0);
