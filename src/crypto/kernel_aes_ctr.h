@@ -5,6 +5,7 @@
 #include <memory>
 #include "aribb61/arib_std_b61.h"
 #include <linux/if_alg.h>
+#include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -59,10 +60,19 @@ public:
              uint8_t* data, size_t n, uint8_t* control) {
         if (cipher != next || blocks.size() + ((n + 15) & ~size_t(15)) > 65536) flush();
         cipher = next;
-        packets.push_back({data, control, n, blocks.size()});
+        const size_t offset = blocks.size();
+        packets.push_back({data, control, n, offset});
+        blocks.resize(offset + ((n + 15) & ~size_t(15)));
+        uint32_t low;
+        std::memcpy(&low, counter.data() + 12, 4);
+        low = ntohl(low);
         for (size_t i = 0; i < n; i += 16) {
-            blocks.insert(blocks.end(), counter.begin(), counter.end());
-            for (int j = 15; j >= 0 && ++counter[j] == 0; --j) {}
+            auto* dst = blocks.data() + offset + i;
+            const uint32_t word = htonl(low);
+            std::memcpy(dst, counter.data(), 12);
+            std::memcpy(dst + 12, &word, 4);
+            if (++low == 0)
+                for (int j = 11; j >= 0 && ++counter[j] == 0; --j) {}
         }
     }
     bool flush() {

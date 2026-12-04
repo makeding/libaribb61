@@ -361,7 +361,6 @@ void process_signaling_payload(uint32_t stream_id, uint32_t sequence,
     }
 }
 
-using acas_output_callback = int (*)(void*, const uint8_t*, size_t);
 
 class Passthrough {
 public:
@@ -369,6 +368,11 @@ public:
         : acas(std::move(card)) {}
     void set_verbose(bool enabled) { acas.set_verbose(enabled); }
     ARIB_STD_B61_STATISTICS stats{};
+#ifdef ARIBB61_AFALG_AES
+private:
+    AesBatch batch{stats};
+public:
+#endif
     bool emm_enabled = false;
     void set_proxy(const std::string& address)
     {
@@ -380,33 +384,30 @@ public:
         strip_null_packets = strip;
     }
 
-    int process(const uint8_t *data, size_t size, acas_output_callback output, void *opaque)
+    int process(const uint8_t *data, size_t size, std::vector<uint8_t>& output)
     {
         if (size) buffer.insert(buffer.end(), data, data + size);
-        return drain(output, opaque, false);
+        return drain(output, false);
     }
 
-    int flush(acas_output_callback output, void *opaque)
+    int flush(std::vector<uint8_t>& output)
     {
-        return drain(output, opaque, true);
+        return drain(output, true);
     }
 
 private:
-    int drain(acas_output_callback output, void *opaque, bool flush)
+    int drain(std::vector<uint8_t>& output, bool flush)
     {
         warning_flags = 0;
         const auto before = stats.undecrypted_packet_count;
         size_t consumed = 0;
         size_t emit_start = 0;
-#ifdef ARIBB61_AFALG_AES
-        AesBatch batch(stats);
-#endif
         auto emit = [&] {
 #ifdef ARIBB61_AFALG_AES
             batch.flush();
 #endif
-            return consumed == emit_start ||
-                   output(opaque, buffer.data() + emit_start, consumed - emit_start) >= 0;
+            if (consumed - emit_start > UINT32_MAX - output.size()) throw std::bad_alloc();
+            output.insert(output.end(), buffer.begin() + emit_start, buffer.begin() + consumed);
         };
         while (consumed < buffer.size()) {
             const size_t remaining = buffer.size() - consumed;
@@ -437,7 +438,7 @@ private:
                 break;
             }
             if (strip_null_packets && is_tlv_null_packet(packet_type)) {
-                if (!emit()) return -1;
+                emit();
                 consumed += packet_size;
                 emit_start = consumed;
                 continue;
@@ -451,20 +452,23 @@ private:
 #endif
             );
             if (!kept) {
-                if (!emit()) return -1;
+                emit();
                 emit_start = consumed + packet_size;
             }
             consumed += packet_size;
         }
 
-        if (!emit()) return -1;
-        buffer.erase(buffer.begin(), buffer.begin() + consumed);
-
-        if (flush && !buffer.empty()) {
-            if (output(opaque, buffer.data(), buffer.size()) < 0) {
-                return -1;
-            }
-            buffer.clear();
+        if (flush) consumed = buffer.size();
+        if (emit_start == 0 && output.empty() && consumed && consumed <= UINT32_MAX) {
+#ifdef ARIBB61_AFALG_AES
+            batch.flush();
+#endif
+            output.assign(buffer.begin() + consumed, buffer.end());
+            buffer.resize(consumed);
+            output.swap(buffer);
+        } else {
+            emit();
+            buffer.erase(buffer.begin(), buffer.begin() + consumed);
         }
         return warning_flags | (stats.undecrypted_packet_count != before ? ARIB_STD_B61_WARN_UNDECRYPTED : 0);
     }
@@ -596,12 +600,6 @@ template<class F> int guarded(ARIB_STD_B61 *ctx, F action) noexcept {
     catch (const std::bad_alloc&) { ctx->failed = true; return ARIB_STD_B61_ERROR_NO_MEMORY; }
     catch (...) { ctx->failed = true; return ARIB_STD_B61_ERROR_PROCESS; }
 }
-int collect(void *opaque, const uint8_t *data, size_t size) {
-    auto& output = static_cast<ARIB_STD_B61*>(opaque)->output;
-    if (size > UINT32_MAX - output.size()) throw std::bad_alloc();
-    output.insert(output.end(), data, data + size);
-    return 0;
-}
 }
 extern "C" ARIB_STD_B61 *create_arib_std_b61(void) {
     try { return new ARIB_STD_B61; } catch (...) { return nullptr; }
@@ -612,7 +610,7 @@ extern "C" int arib_std_b61_put(ARIB_STD_B61 *ctx, const ARIB_STD_B61_BUFFER *bu
     return guarded(ctx, [&] {
         ctx->borrowed.clear();
         ctx->started = ctx->started || buf->size != 0;
-        return ctx->impl->process(buf->data, buf->size, collect, ctx);
+        return ctx->impl->process(buf->data, buf->size, ctx->output);
     });
 }
 extern "C" int arib_std_b61_get(ARIB_STD_B61 *ctx, ARIB_STD_B61_BUFFER *buf) {
@@ -628,7 +626,7 @@ extern "C" int arib_std_b61_get(ARIB_STD_B61 *ctx, ARIB_STD_B61_BUFFER *buf) {
 extern "C" int arib_std_b61_flush(ARIB_STD_B61 *ctx) {
     return guarded(ctx, [&] {
         ctx->borrowed.clear();
-        return ctx->impl->flush(collect, ctx);
+        return ctx->impl->flush(ctx->output);
     });
 }
 extern "C" int arib_std_b61_reset(ARIB_STD_B61 *ctx) {
