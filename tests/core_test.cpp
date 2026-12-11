@@ -579,8 +579,39 @@ void test_diagnostics_and_recovery()
     std::cerr.rdbuf(previous);
 }
 
+void test_mail_message_sections()
+{
+    auto fake = std::make_unique<FakeCard>();
+    AcasState state(std::move(fake));
+    std::vector<std::vector<uint8_t>> received;
+    state.set_mail_callback([](void *opaque, const ARIB_STD_B61_MAIL_MESSAGE *message) {
+        auto *items = static_cast<std::vector<std::vector<uint8_t>> *>(opaque);
+        items->emplace_back(message->data, message->data + message->size);
+    }, &received);
+    std::vector<uint8_t> payload = {1, 2, 3, 4, 5, 6, 0, 7, 0xff, 2, 3, 2, 1, 2, 3};
+    auto individual = make_section(0x85, payload);
+    state.on_message_section(7, individual.data(), individual.size());
+    require(received.size() == 1 && received[0] == std::vector<uint8_t>({1, 2, 3}), "addressed mail");
+    payload[0] = 9;
+    individual = make_section(0x85, payload);
+    state.on_message_section(7, individual.data(), individual.size());
+    require(received.size() == 1, "other card is ignored");
+    std::vector<uint8_t> common(15, 0);
+    common[0] = 2;
+    common[12] = 1;
+    common[14] = 2;
+    common.push_back(0x1a);
+    common.push_back(0);
+    auto section = make_section(0x85, common);
+    put_be16(section.data() + 3, 12);
+    put_be32(section.data() + section.size() - 4, section_crc32(section.data(), section.size() - 4));
+    state.on_message_section(7, section.data(), section.size());
+    require(received.size() == 2 && received[1] == std::vector<uint8_t>({0x1a, 0}), "common mail");
+}
+
 int main()
 {
+    test_mail_message_sections();
     test_diagnostics_and_recovery();
     test_emm_option();
     test_signaling_boundaries();

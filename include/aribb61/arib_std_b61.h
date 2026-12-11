@@ -13,6 +13,7 @@ typedef struct {
     uint8_t common, broadcaster_id, message_id;
     uint16_t fixed_message_id;
     uint8_t version, format_version;
+    int error;
     const uint8_t *data;
     uint32_t size;
 } ARIB_STD_B61_MAIL_MESSAGE;

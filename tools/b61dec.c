@@ -16,9 +16,9 @@ static void mail_event(void *opaque, const ARIB_STD_B61_MAIL_MESSAGE *m)
     fprintf(out, "{\"system\":\"B61\",\"stream\":%u,\"caSystemId\":%u,\"cardId\":\"",
             m->stream_id, m->ca_system_id);
     for (int i = 0; i < 6; ++i) fprintf(out, "%02x", m->card_id[i]);
-    fprintf(out, "\",\"common\":%s,\"broadcasterId\":%u,\"messageId\":%u,"
+    fprintf(out, "\",\"error\":%d,\"common\":%s,\"broadcasterId\":%u,\"messageId\":%u,"
             "\"fixedMessageId\":%u,\"version\":%u,\"formatVersion\":%u,\"data\":\"",
-            m->common ? "true" : "false", m->broadcaster_id, m->message_id,
+            m->error, m->common ? "true" : "false", m->broadcaster_id, m->message_id,
             m->fixed_message_id, m->version, m->format_version);
     for (uint32_t i = 0; i < m->size; ++i) fprintf(out, "%02x", m->data[i]);
     fputs("\"}\n", out);
@@ -36,6 +36,8 @@ int main(int argc, char **argv)
     if (mail_fd) {
         FILE *mail = fdopen(atoi(mail_fd), "w");
         if (!mail || arib_std_b61_set_mail_callback(ctx, mail_event, mail) < 0) return 1;
+        fputs("{\"ready\":true}\n", mail);
+        fflush(mail);
     }
 #endif
     for (int i = 1; i < argc; i++) {

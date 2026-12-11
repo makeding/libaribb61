@@ -1,5 +1,6 @@
 #include "state.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <utility>
@@ -200,7 +201,14 @@ void AcasState::on_message_section(uint32_t stream, const uint8_t *data, size_t 
             header.push_back(message.protocol_number);
             header.push_back(message.broadcaster_id);
             header.push_back(message.message_control);
-            if (!card->process_individual_message(header, message.message_code, decoded)) continue;
+            if (!card->process_individual_message(header, message.message_code, decoded)) {
+                event.broadcaster_id = message.broadcaster_id;
+                event.message_id = message.message_id;
+                event.error = 1;
+                mail_callback(mail_opaque, &event);
+                event.error = 0;
+                continue;
+            }
         }
         event.broadcaster_id = message.broadcaster_id;
         event.message_id = message.message_id;
