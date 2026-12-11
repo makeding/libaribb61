@@ -389,6 +389,7 @@ public:
                 }
                 identity.ca_system_id = be16(response.data() + 6);
                 std::copy(response.begin() + 8, response.begin() + 14, identity.module_id.begin());
+                identity.message_partition_length = response[15];
                 identity_valid = true;
                 output = identity;
                 return true;
@@ -497,6 +498,36 @@ public:
             }
         }
         return false;
+    }
+
+    bool process_individual_message(const std::vector<uint8_t>& header,
+                                    const std::vector<uint8_t>& code,
+                                    std::vector<uint8_t>& decoded) override
+    {
+        acas_card_identity current;
+        if (!get_identity(current) || !current.message_partition_length) return false;
+        try {
+            Transaction transaction(card);
+            std::vector<uint8_t> result;
+            for (size_t pos = 0; pos < code.size();) {
+                const size_t length = std::min<size_t>(current.message_partition_length, code.size() - pos);
+                std::vector<uint8_t> data(header);
+                data.insert(data.end(), code.begin() + pos, code.begin() + pos + length);
+                int32_t status = SCARD_S_SUCCESS;
+                auto response = card.transmit(apdu_case4(0x90, 0x38, 0x00, 0x01, data, 0x00), &status);
+                if (status != SCARD_S_SUCCESS || response.size() < 8 || !has_success_status(response) ||
+                    be16(response.data() + 4) != 0x2100) return false;
+                result.insert(result.end(), response.begin() + 6, response.end() - 2);
+                pos += length;
+            }
+            decoded = std::move(result);
+            return true;
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+            identity_valid = false;
+            card.invalidate();
+            return false;
+        }
     }
 
 private:

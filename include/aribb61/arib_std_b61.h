@@ -7,6 +7,17 @@ extern "C" {
 typedef struct ARIB_STD_B61 ARIB_STD_B61;
 typedef struct { uint8_t *data; uint32_t size; } ARIB_STD_B61_BUFFER;
 typedef struct {
+    uint32_t stream_id;
+    uint16_t ca_system_id;
+    uint8_t card_id[6];
+    uint8_t common, broadcaster_id, message_id;
+    uint16_t fixed_message_id;
+    uint8_t version, format_version;
+    const uint8_t *data;
+    uint32_t size;
+} ARIB_STD_B61_MAIL_MESSAGE;
+typedef void (*ARIB_STD_B61_MAIL_CALLBACK)(void *opaque, const ARIB_STD_B61_MAIL_MESSAGE *message);
+typedef struct {
     uint64_t total_packet_count;
     uint64_t decrypted_packet_count;
     uint64_t undecrypted_packet_count;
@@ -33,6 +44,7 @@ int arib_std_b61_reset(ARIB_STD_B61 *ctx);
 int arib_std_b61_set_verbose(ARIB_STD_B61 *ctx, int enabled);
 int arib_std_b61_set_strip(ARIB_STD_B61 *ctx, int enabled);
 int arib_std_b61_set_emm_proc(ARIB_STD_B61 *ctx, int enabled);
+int arib_std_b61_set_mail_callback(ARIB_STD_B61 *ctx, ARIB_STD_B61_MAIL_CALLBACK callback, void *opaque);
 int arib_std_b61_set_cas_proxy(ARIB_STD_B61 *ctx, const char *address);
 int arib_std_b61_get_statistics(const ARIB_STD_B61 *ctx, ARIB_STD_B61_STATISTICS *stats);
 #ifdef __cplusplus

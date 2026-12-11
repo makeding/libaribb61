@@ -15,6 +15,8 @@ struct Card : AcasCardClient {
     void set_proxy(const std::string&) override {}
     bool get_identity(acas_card_identity& id) override { id.ca_system_id = 1; id.module_id[0] = module; return true; }
     bool process_emm(const std::vector<uint8_t>&, uint16_t&) override { return true; }
+    bool process_individual_message(const std::vector<uint8_t>&, const std::vector<uint8_t>& code,
+                                    std::vector<uint8_t>& decoded) override { decoded = code; return true; }
     bool process_ecm(const std::vector<uint8_t>&, acas_ecm_result& result) override {
         ++calls;
         time += std::chrono::milliseconds(latency_ms);

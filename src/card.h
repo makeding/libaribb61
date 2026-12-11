@@ -10,6 +10,7 @@
 struct acas_card_identity {
     uint16_t ca_system_id = 0;
     std::array<uint8_t, 6> module_id{};
+    uint8_t message_partition_length = 0;
 };
 
 struct acas_ecm_result {
@@ -29,6 +30,9 @@ public:
     virtual bool get_identity(acas_card_identity& identity) = 0;
     virtual bool process_ecm(const std::vector<uint8_t>& ecm, acas_ecm_result& result) = 0;
     virtual bool process_emm(const std::vector<uint8_t>& emm, uint16_t& return_code) = 0;
+    virtual bool process_individual_message(const std::vector<uint8_t>& header,
+                                            const std::vector<uint8_t>& code,
+                                            std::vector<uint8_t>& decoded) = 0;
 };
 
 std::unique_ptr<AcasCardClient> make_acas_card_client();

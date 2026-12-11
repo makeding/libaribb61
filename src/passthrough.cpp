@@ -49,6 +49,7 @@ constexpr uint8_t kMmtpPayloadControlMessage = 0x02;
 constexpr uint8_t kMmtTableEcm0 = 0x82;
 constexpr uint8_t kMmtTableEcm1 = 0x83;
 constexpr uint8_t kMmtTableEmm = 0x84;
+constexpr uint8_t kMmtTableEmmMessage = 0x85;
 constexpr uint8_t kScrambleEven = 0x02;
 constexpr uint8_t kScrambleOdd = 0x03;
 constexpr size_t kMaxTlvPacketSize = 4 + 0xffff;
@@ -257,6 +258,10 @@ void process_signaling_message(uint32_t stream_id, const uint8_t *data, size_t s
         uint16_t ca_system;
         if (acas.get_ca_system_id(ca_system) && routes.allows_emm(stream_id, ca_system))
             acas.on_emm_section(section, section_size);
+    } else if (section[0] == kMmtTableEmmMessage && acas.has_mail_callback()) {
+        uint16_t ca_system;
+        if (acas.get_ca_system_id(ca_system) && routes.allows_emm(stream_id, ca_system))
+            acas.on_message_section(stream_id, section, section_size);
     }
 }
 
@@ -367,6 +372,9 @@ public:
     explicit Passthrough(std::unique_ptr<AcasCardClient> card = make_acas_card_client())
         : acas(std::move(card)) {}
     void set_verbose(bool enabled) { acas.set_verbose(enabled); }
+    void set_mail_callback(ARIB_STD_B61_MAIL_CALLBACK callback, void *opaque) {
+        acas.set_mail_callback(callback, opaque);
+    }
     ARIB_STD_B61_STATISTICS stats{};
 #ifdef ARIBB61_AFALG_AES
 private:
@@ -587,6 +595,8 @@ struct ARIB_STD_B61 {
     std::unique_ptr<Passthrough> impl;
     std::vector<uint8_t> output, borrowed;
     std::string proxy;
+    ARIB_STD_B61_MAIL_CALLBACK mail_callback = nullptr;
+    void *mail_opaque = nullptr;
     bool verbose = false, strip = false, emm = false, started = false, failed = false;
 };
 
@@ -634,6 +644,7 @@ extern "C" int arib_std_b61_reset(ARIB_STD_B61 *ctx) {
         auto fresh = std::make_unique<Passthrough>();
         if (!ctx->proxy.empty()) fresh->set_proxy(ctx->proxy);
         fresh->set_verbose(ctx->verbose);
+        fresh->set_mail_callback(ctx->mail_callback, ctx->mail_opaque);
         fresh->set_strip(ctx->strip); fresh->emm_enabled = ctx->emm;
         ctx->impl = std::move(fresh);
         ctx->output.clear(); ctx->borrowed.clear(); ctx->started = false;
@@ -656,6 +667,15 @@ extern "C" int arib_std_b61_set_emm_proc(ARIB_STD_B61 *ctx, int enabled) {
     return guarded(ctx, [&] {
         if (ctx->started) return -4;
         ctx->emm = enabled != 0; ctx->impl->emm_enabled = ctx->emm; return 0;
+    });
+}
+extern "C" int arib_std_b61_set_mail_callback(ARIB_STD_B61 *ctx, ARIB_STD_B61_MAIL_CALLBACK callback, void *opaque) {
+    return guarded(ctx, [&] {
+        if (ctx->started) return -4;
+        ctx->mail_callback = callback;
+        ctx->mail_opaque = opaque;
+        ctx->impl->set_mail_callback(callback, opaque);
+        return 0;
     });
 }
 extern "C" int arib_std_b61_set_cas_proxy(ARIB_STD_B61 *ctx, const char *address) {

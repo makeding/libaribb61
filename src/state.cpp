@@ -169,6 +169,47 @@ void AcasState::on_emm_section(const uint8_t *data, size_t size)
               << std::endl;
 }
 
+void AcasState::on_message_section(uint32_t stream, const uint8_t *data, size_t size)
+{
+    acas_card_identity current;
+    if (!card->get_identity(current)) return;
+    ARIB_STD_B61_MAIL_MESSAGE event{};
+    event.stream_id = stream;
+    event.ca_system_id = current.ca_system_id;
+    std::copy(current.module_id.begin(), current.module_id.end(), event.card_id);
+    acas_common_message common;
+    if (acas_parse_common_message(data, size, common)) {
+        event.common = 1;
+        event.broadcaster_id = common.broadcaster_id;
+        event.fixed_message_id = common.fixed_message_id;
+        event.version = common.version;
+        event.format_version = common.format_version;
+        event.data = common.message_code.data();
+        event.size = static_cast<uint32_t>(common.message_code.size());
+        mail_callback(mail_opaque, &event);
+        return;
+    }
+    std::vector<acas_individual_message> messages;
+    if (!acas_parse_individual_messages(data, size, current.module_id, messages)) return;
+    for (const auto& message : messages) {
+        if (message.message_control != 2) continue;
+        std::vector<uint8_t> decoded;
+        if (message.protocol_number == 0xff) decoded = message.message_code;
+        else {
+            std::vector<uint8_t> header(current.module_id.begin(), current.module_id.end());
+            header.push_back(message.protocol_number);
+            header.push_back(message.broadcaster_id);
+            header.push_back(message.message_control);
+            if (!card->process_individual_message(header, message.message_code, decoded)) continue;
+        }
+        event.broadcaster_id = message.broadcaster_id;
+        event.message_id = message.message_id;
+        event.data = decoded.data();
+        event.size = static_cast<uint32_t>(decoded.size());
+        mail_callback(mail_opaque, &event);
+    }
+}
+
 bool AcasState::decrypt_payload(uint32_t ecm_stream_id, ScramblingAlgorithm algorithm,
                                 uint8_t scramble_flag,
                                 uint16_t packet_id,

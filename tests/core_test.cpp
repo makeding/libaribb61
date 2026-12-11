@@ -134,6 +134,8 @@ public:
         return true;
     }
 
+    bool process_individual_message(const std::vector<uint8_t>&, const std::vector<uint8_t>& code,
+                                    std::vector<uint8_t>& decoded) override { decoded = code; return true; }
     bool process_emm(const std::vector<uint8_t>& emm, uint16_t& return_code) override
     {
         ++emm_calls;

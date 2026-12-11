@@ -16,6 +16,7 @@
 #include "card.h"
 #include "routing.h"
 #include "sections.h"
+#include "aribb61/arib_std_b61.h"
 #include <openssl/evp.h>
 
 class AcasState {
@@ -35,6 +36,11 @@ public:
     void invalidate_ecm_stream(uint32_t stream) { keys.erase(stream); }
     bool on_ecm(uint32_t stream_id, const std::vector<uint8_t>& ecm, const acas_ecm_metadata& metadata);
     void on_emm_section(const uint8_t *data, size_t size);
+    void set_mail_callback(ARIB_STD_B61_MAIL_CALLBACK callback, void *opaque) {
+        mail_callback = callback; mail_opaque = opaque;
+    }
+    bool has_mail_callback() const { return mail_callback != nullptr; }
+    void on_message_section(uint32_t stream, const uint8_t *data, size_t size);
     bool decrypt_payload(uint32_t ecm_stream_id, ScramblingAlgorithm algorithm,
                          uint8_t scramble_flag,
                          uint16_t packet_id,
@@ -69,6 +75,8 @@ private:
     std::map<uint32_t, KeyState> keys;
     bool verbose = false;
     bool emm_identity_failed = false;
+    ARIB_STD_B61_MAIL_CALLBACK mail_callback = nullptr;
+    void *mail_opaque = nullptr;
 };
 
 #endif

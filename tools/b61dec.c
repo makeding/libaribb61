@@ -1,5 +1,6 @@
 #include <aribb61/arib_std_b61.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -8,11 +9,35 @@
 
 static const char usage[] = "Usage: b61dec [--cas-proxy HOST:PORT] [--emm] [--strip] [--verbose]\n";
 
+#ifndef _WIN32
+static void mail_event(void *opaque, const ARIB_STD_B61_MAIL_MESSAGE *m)
+{
+    FILE *out = opaque;
+    fprintf(out, "{\"system\":\"B61\",\"stream\":%u,\"caSystemId\":%u,\"cardId\":\"",
+            m->stream_id, m->ca_system_id);
+    for (int i = 0; i < 6; ++i) fprintf(out, "%02x", m->card_id[i]);
+    fprintf(out, "\",\"common\":%s,\"broadcasterId\":%u,\"messageId\":%u,"
+            "\"fixedMessageId\":%u,\"version\":%u,\"formatVersion\":%u,\"data\":\"",
+            m->common ? "true" : "false", m->broadcaster_id, m->message_id,
+            m->fixed_message_id, m->version, m->format_version);
+    for (uint32_t i = 0; i < m->size; ++i) fprintf(out, "%02x", m->data[i]);
+    fputs("\"}\n", out);
+    fflush(out);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     unsigned char bytes[64 * 1024];
     ARIB_STD_B61 *ctx = create_arib_std_b61();
     if (!ctx) return 1;
+#ifndef _WIN32
+    const char *mail_fd = getenv("MIRAKURUN_MAIL_FD");
+    if (mail_fd) {
+        FILE *mail = fdopen(atoi(mail_fd), "w");
+        if (!mail || arib_std_b61_set_mail_callback(ctx, mail_event, mail) < 0) return 1;
+    }
+#endif
     for (int i = 1; i < argc; i++) {
         int rc;
         if (!strcmp(argv[i], "--cas-proxy") && i + 1 < argc && argv[i+1][0] && argv[i+1][0] != 45)
