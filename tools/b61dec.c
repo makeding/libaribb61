@@ -10,17 +10,45 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <libproc.h>
+#include <sys/sysctl.h>
 #endif
 #endif
 
 static const char usage[] = "Usage: b61dec [--cas-proxy HOST:PORT] [--emm] [--strip] [--verbose]\n";
 
 #ifndef _WIN32
-static int mirakurun_ancestor(void)
+static int mail_host_name(const char *value)
 {
-#ifdef MAIL_CLI_TEST
-    return 1;
-#else
+    const char *base = strrchr(value, '/');
+    base = base ? base + 1 : value;
+    return strcmp(value, "Mirakurun: Server") == 0 || strcmp(base, "mirakc") == 0 ||
+           strncmp(base, "mirakc-", 7) == 0;
+}
+
+#if defined(__APPLE__)
+static int mail_host_process(pid_t pid)
+{
+    int mib[] = { CTL_KERN, KERN_PROCARGS2, pid };
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size <= sizeof(int)) return 0;
+    char *buffer = malloc(size);
+    if (!buffer) return 0;
+    int matched = 0;
+    if (sysctl(mib, 3, buffer, &size, NULL, 0) == 0) {
+        char *end = buffer + size;
+        char *argv = memchr(buffer + sizeof(int), 0, size - sizeof(int));
+        if (argv) {
+            while (argv < end && !*argv) ++argv;
+            matched = memchr(argv, 0, (size_t)(end - argv)) != NULL && mail_host_name(argv);
+        }
+    }
+    free(buffer);
+    return matched;
+}
+#endif
+
+static int mail_host_ancestor(void)
+{
     pid_t pid = getppid();
     while (pid > 1) {
 #if defined(__linux__)
@@ -31,7 +59,7 @@ static int mirakurun_ancestor(void)
         size_t len = fread(value, 1, sizeof(value) - 1, file);
         fclose(file);
         value[len] = 0;
-        if (strcmp(value, "Mirakurun: Server") == 0) return 1;
+        if (mail_host_name(value)) return 1;
         snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
         file = fopen(path, "r");
         if (!file) return 0;
@@ -44,14 +72,13 @@ static int mirakurun_ancestor(void)
 #elif defined(__APPLE__)
         struct proc_bsdinfo info;
         if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) return 0;
-        if (strncmp(info.pbi_comm, "Mirakurun: Serv", 15) == 0) return 1;
+        if (mail_host_process(pid)) return 1;
         pid = (pid_t)info.pbi_ppid;
 #else
         return 0;
 #endif
     }
     return 0;
-#endif
 }
 
 static void mail_event(void *opaque, const ARIB_STD_B61_MAIL_MESSAGE *m)
@@ -76,7 +103,7 @@ int main(int argc, char **argv)
     ARIB_STD_B61 *ctx = create_arib_std_b61();
     if (!ctx) return 1;
 #ifndef _WIN32
-    if (mirakurun_ancestor() && fcntl(4, F_GETFD) != -1) {
+    if (mail_host_ancestor() && fcntl(4, F_GETFD) != -1) {
         FILE *mail = fdopen(4, "w");
         if (!mail || arib_std_b61_set_mail_callback(ctx, mail_event, mail) < 0) return 1;
         fputs("{\"ready\":true}\n", mail);
