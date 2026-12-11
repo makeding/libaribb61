@@ -36,10 +36,9 @@ int main(int argc, char **argv)
     if (pid == 0) {
         dup2(input[0], STDIN_FILENO);
         dup2(output[1], STDOUT_FILENO);
-        dup2(events[1], 3);
+        dup2(events[1], 4);
         for (int fd : {input[0], input[1], output[0], output[1], events[0], events[1]})
-            if (fd > 3) close(fd);
-        setenv("MIRAKURUN_MAIL_FD", "3", 1);
+            if (fd > 4) close(fd);
         execl(argv[1], argv[1], static_cast<char *>(nullptr));
         _exit(127);
     }
