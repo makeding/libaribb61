@@ -54,7 +54,7 @@ public:
     }
 
     bool process_individual_message(const std::vector<uint8_t>&, const std::vector<uint8_t>& code,
-                                    std::vector<uint8_t>& decoded) override { decoded = code; return true; }
+                                    std::vector<uint8_t>& decoded) override { ++mail_calls; decoded = code; return true; }
     bool process_emm(const std::vector<uint8_t>&, uint16_t& return_code) override
     {
         return_code = 0x2100;
@@ -64,6 +64,7 @@ public:
     bool identity_available = true;
     acas_card_identity identity{};
     std::map<uint8_t, unsigned> calls;
+    unsigned mail_calls = 0;
     std::set<uint8_t> failures;
 };
 
@@ -457,10 +458,40 @@ void test_type2_route_and_cid_reassignment()
             after_reassignment.output == media, "CID reassignment retained a resolved key");
 }
 
+void test_mail_routing()
+{
+    auto fake = std::make_unique<FakeCard>();
+    auto *card = fake.get();
+    std::unique_ptr<ARIB_STD_B61, decltype(&arib_std_b61_release)> ctx(
+        aribb61_create_with_card(std::move(fake)), arib_std_b61_release);
+    std::vector<std::vector<uint8_t>> delivered;
+    require(arib_std_b61_set_mail_callback(ctx.get(), [](void *opaque, const ARIB_STD_B61_MAIL_MESSAGE *message) {
+        auto *output = static_cast<std::vector<std::vector<uint8_t>> *>(opaque);
+        output->emplace_back(message->data, message->data + message->size);
+    }, &delivered) == 0, "mail callback registration");
+    install_cat(ctx.get(), 1);
+    std::vector<uint8_t> payload = {0, 0, 0, 0, 0, 0, 0, 7, 0xff, 2, 3, 2, 1, 2, 3};
+    auto section = aribb61_test::make_section(0x85, payload);
+    auto message = aribb61_test::make_mmt_section_message(0x8000, section);
+    auto other = aribb61_test::make_signaling_tlv(0, 0x44, 2, message);
+    require(feed(ctx.get(), other).output == other && delivered.empty(), "mail outside CAT route");
+    auto addressed = aribb61_test::make_signaling_tlv(0, 0x43, 3, message);
+    require(feed(ctx.get(), addressed).output == addressed, "mail altered input stream");
+    require(delivered.size() == 1 && delivered[0] == std::vector<uint8_t>({1, 2, 3}) && card->mail_calls == 0,
+            "unencrypted mail was not delivered");
+    payload[8] = 1;
+    section = aribb61_test::make_section(0x85, payload);
+    message = aribb61_test::make_mmt_section_message(0x8000, section);
+    addressed = aribb61_test::make_signaling_tlv(0, 0x43, 4, message);
+    require(feed(ctx.get(), addressed).output == addressed && card->mail_calls == 1 && delivered.size() == 2,
+            "encrypted mail did not use the card");
+}
+
 } // namespace
 
 int main()
 {
+    test_mail_routing();
     test_camellia_ctr_vector();
     test_algorithm_precedence();
     test_routes_are_context_scoped_and_failures_are_isolated();
