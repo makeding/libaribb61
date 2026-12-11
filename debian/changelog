@@ -1,0 +1,5 @@
+libaribb61 (0.1.0-1) unstable; urgency=medium
+
+  * Package the ARIB STD-B61 library for Debian.
+
+ -- huggy <augma@huggy.moe>  Tue, 08 Dec 2026 17:00:00 +0900

@@ -7,6 +7,7 @@ namespace {
 constexpr uint8_t kEcmTable0 = 0x82;
 constexpr uint8_t kEcmTable1 = 0x83;
 constexpr uint8_t kEmmTable = 0x84;
+constexpr uint8_t kEmmMessageTable = 0x85;
 
 uint16_t be16(const uint8_t *p)
 {
@@ -101,5 +102,55 @@ bool acas_select_emm_payloads(const uint8_t *data,
         pos = next;
     }
     emms = std::move(selected);
+    return true;
+}
+
+bool acas_parse_individual_messages(const uint8_t *data, size_t size,
+                                    const std::array<uint8_t, 6>& module_id,
+                                    std::vector<acas_individual_message>& messages)
+{
+    size_t section_size = 0;
+    if (!section_bounds(data, size, kEmmMessageTable, section_size) || be16(data + 3) != 0)
+        return false;
+
+    const size_t end = section_size - 4;
+    size_t pos = 8;
+    std::vector<acas_individual_message> parsed;
+    while (pos < end) {
+        if (end - pos < 12) return false;
+        const size_t length = be16(data + pos + 6);
+        if (length < 4 || length > end - pos - 8) return false;
+        if (std::equal(module_id.begin(), module_id.end(), data + pos)) {
+            acas_individual_message message;
+            message.module_id = module_id;
+            message.protocol_number = data[pos + 8];
+            message.broadcaster_id = data[pos + 9];
+            message.message_id = data[pos + 10];
+            message.message_control = data[pos + 11];
+            message.message_code.assign(data + pos + 12, data + pos + 8 + length);
+            parsed.push_back(std::move(message));
+        }
+        pos += 8 + length;
+    }
+    messages = std::move(parsed);
+    return true;
+}
+
+bool acas_parse_common_message(const uint8_t *data, size_t size,
+                               acas_common_message& message)
+{
+    size_t section_size = 0;
+    if (!section_bounds(data, size, kEmmMessageTable, section_size) ||
+        be16(data + 3) == 0 || section_size < 27) return false;
+    const size_t length = be16(data + 21);
+    if (length != section_size - 27) return false;
+
+    acas_common_message parsed;
+    parsed.fixed_message_id = be16(data + 3);
+    parsed.broadcaster_id = data[8];
+    parsed.version = (data[5] >> 1) & 0x1f;
+    parsed.format_version = data[20];
+    parsed.message_code.assign(data + 23, data + 23 + length);
+    message = std::move(parsed);
     return true;
 }

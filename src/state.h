@@ -16,6 +16,7 @@
 #include "card.h"
 #include "routing.h"
 #include "sections.h"
+#include <openssl/evp.h>
 
 class AcasState {
 public:
@@ -59,6 +60,8 @@ private:
         std::vector<uint8_t> failed_ecm;
         Clock::time_point retry_after{};
         std::array<uint8_t, 16> odd_key{}, even_key{};
+        std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> odd_aes{nullptr, EVP_CIPHER_CTX_free};
+        std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> even_aes{nullptr, EVP_CIPHER_CTX_free};
         std::shared_ptr<class KernelAesCtr> odd_cipher, even_cipher;
         bool has_key = false;
         std::string last_failure;

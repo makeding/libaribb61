@@ -1,0 +1,19 @@
+Source: libaribb61
+Section: libs
+Priority: optional
+Maintainer: huggy <augma@huggy.moe>
+Build-Depends: debhelper-compat (= 13), cmake, pkg-config, libasio-dev, libpcsclite-dev, libssl-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: libaribb61-0
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: ARIB STD-B61 transport descrambler
+ Streaming MMT/TLV ACAS descrambling library.
+
+Package: libaribb61-dev
+Architecture: any
+Depends: ${misc:Depends}, libaribb61-0 (= ${binary:Version})
+Description: Development files for libaribb61
+ Headers and build metadata for the ARIB STD-B61 library.

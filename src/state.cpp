@@ -5,7 +5,6 @@
 #include <utility>
 #include <sstream>
 
-#include "crypto/aes.h"
 #include "crypto/camellia.h"
 #ifdef ARIBB61_AFALG_AES
 #include "crypto/kernel_aes_ctr.h"
@@ -104,6 +103,12 @@ bool AcasState::on_ecm(uint32_t stream_id, const std::vector<uint8_t>& ecm,
 
     state.odd_key = result.odd_key;
     state.even_key = result.even_key;
+    state.odd_aes.reset(EVP_CIPHER_CTX_new());
+    state.even_aes.reset(EVP_CIPHER_CTX_new());
+    if (!state.odd_aes || !state.even_aes ||
+        EVP_EncryptInit_ex(state.odd_aes.get(), EVP_aes_128_ctr(), nullptr, state.odd_key.data(), nullptr) != 1 ||
+        EVP_EncryptInit_ex(state.even_aes.get(), EVP_aes_128_ctr(), nullptr, state.even_key.data(), nullptr) != 1)
+        return false;
     state.odd_cipher.reset();
     state.even_cipher.reset();
     last_ecm = ecm;
@@ -212,10 +217,11 @@ bool AcasState::decrypt_payload(uint32_t ecm_stream_id, ScramblingAlgorithm algo
         single.add(cipher, iv, payload + 8, decrypt_size - 8, control);
         return single.flush();
 #else
-        AES_ctx ctx;
-        AES_init_ctx_iv(&ctx, key->data(), iv.data());
-        AES_CTR_xcrypt_buffer(&ctx, payload + 8, decrypt_size - 8);
-        return true;
+        auto* ctx = (scramble_flag == kScrambleEven ? it->second.even_aes : it->second.odd_aes).get();
+        int written = 0;
+        const auto size = static_cast<int>(decrypt_size - 8);
+        return EVP_EncryptInit_ex(ctx, nullptr, nullptr, nullptr, iv.data()) == 1 &&
+               EVP_EncryptUpdate(ctx, payload + 8, &written, payload + 8, size) == 1 && written == size;
 #endif
     }
     case ScramblingAlgorithm::Camellia128Ctr:
